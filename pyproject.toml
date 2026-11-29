@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ps3-command-center"
+version = "5.0.0"
+description = "Desktop command center for PlayStation 3 (CFW/HEN + webMAN MOD): MediaFire/HTTP downloads, resumable FTP, PARAM.SFO library, Virtual DualShock 3, thermal telemetry & fan control."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "aa44aaa44aaa" },
+]
+keywords = ["ps3", "webman-mod", "ftp", "pkg", "param-sfo", "customtkinter", "homebrew"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "customtkinter>=5.2.2",
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.3",
+    "pillow>=10.0.0",
+    "cloudscraper>=1.2.71",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "pyinstaller>=6.10.0",
+]
+
+[project.scripts]
+ps3-command-center = "ps3_center.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 115
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]

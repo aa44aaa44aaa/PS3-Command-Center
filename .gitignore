@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# PS3 Command Center Runtime State & Caches
+ps3_live_queue_state.json
+ps3_games_sfo_cache.json
+_ps3_cache_icons/
+_ps3_screenshots/
+downloads/
+*.pkg
+*.PKG
+*.iso
+*.ISO
+*.rap
+*.RAP
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

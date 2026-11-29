@@ -1,0 +1,93 @@
+name: Automatic Release (Windows EXE)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v5.0.0)"
+        required: true
+        default: "v5.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Test, Build & Publish GitHub Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ github.event.inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run unit tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile standalone Windows EXE
+        run: pyinstaller --noconfirm ps3_command_center.spec
+
+      - name: Package EXE, Portable ZIP & SHA-256 Checksums
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path release_assets | Out-Null
+
+          $exeName = "PS3_Command_Center_PRO_${tag}_win64.exe"
+          $zipName = "PS3_Command_Center_PRO_${tag}_win64_portable.zip"
+
+          Copy-Item "dist/PS3_Command_Center_PRO.exe" "release_assets/$exeName"
+
+          $stage = "release_stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "dist/PS3_Command_Center_PRO.exe" "$stage/PS3_Command_Center_PRO.exe"
+          Copy-Item "README.md" "$stage/README.md"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Compress-Archive -Path "$stage/*" -DestinationPath "release_assets/$zipName" -Force
+
+          $hashes = @()
+          foreach ($f in @($exeName, $zipName)) {
+            $h = (Get-FileHash "release_assets/$f" -Algorithm SHA256).Hash.ToLower()
+            $hashes += "$h  $f"
+          }
+          $hashes | Out-File -FilePath "release_assets/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: PS3 Command Center PRO ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            release_assets/*.exe
+            release_assets/*.zip
+            release_assets/SHA256SUMS.txt

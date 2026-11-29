@@ -1,0 +1,5 @@
+customtkinter>=5.2.2
+requests>=2.31.0
+beautifulsoup4>=4.12.3
+pillow>=10.0.0
+cloudscraper>=1.2.71
