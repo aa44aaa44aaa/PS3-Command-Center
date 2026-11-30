@@ -2,6 +2,16 @@
 
 Todos los cambios notables de **PS3 Command Center PRO** se documentan en este archivo.
 
+## [5.1.0] - 2026-11-30
+
+### Soporte Integrado para Google Drive
+- **Resolución automática de enlaces de Google Drive** sin navegador: compatible con `drive.usercontent.google.com/download?id=...`, `drive.google.com/file/d/...`, `drive.google.com/open?id=...`, `drive.google.com/uc?id=...` y `docs.google.com/uc?id=...` (preservando `resourcekey` y parámetros de sesión).
+- **Bypass del aviso de archivos grandes (>100 MB)**: parsea automáticamente el formulario moderno `#download-form` (`uuid`, `confirm`, `at`), enlaces clásicos `#uc-download-link`, `downloadUrl` embebido y cookies `download_warning_*`.
+- **Normalización de enlaces sin esquema**: al pegar URLs sin `https://` (ej. `drive.usercontent.google.com/download?id=...`), se normalizan automáticamente al encolar.
+- **Nombres reales UTF-8 y detección de errores permanentes**: parser mejorado de `Content-Disposition` (RFC 5987 `filename*=UTF-8''...`) y detección clara de archivos privados, inexistentes (404), carpetas no soportadas o cuota excedida (`NonRetryableDownloadError`) sin bucles infinitos.
+- **Auto-Resume & Anti-Corte compatible con Google Drive**: regenera tokens frescos y retoma la descarga vía HTTP `Range` ante cortes o expiración del enlace temporal.
+- Ampliada la suite de pruebas unitarias en `tests/test_downloader.py` (18 pruebas en total).
+
 ## [5.0.0] - 2026-11-29
 
 ### Refactorización Modular & Arquitectura

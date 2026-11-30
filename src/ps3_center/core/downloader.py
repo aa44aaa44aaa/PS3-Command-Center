@@ -1,13 +1,14 @@
-"""Headless MediaFire / Direct link extractor & resilient chunked auto-resume downloader."""
+"""Headless MediaFire / Google Drive / Direct link extractor & resilient chunked auto-resume downloader."""
 
 from __future__ import annotations
 
 import base64
+import html as html_lib
 import os
 import re
 import time
 from typing import Any, Callable, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlunparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -21,6 +22,293 @@ if CLOUDSCRAPER_AVAILABLE:
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[str, int, int, float], None]
+
+GOOGLE_DRIVE_HOSTS = {
+    "drive.google.com",
+    "drive.usercontent.google.com",
+    "docs.google.com",
+}
+
+GENERIC_URL_FILENAMES = {
+    "",
+    "file",
+    "file_premium",
+    "download",
+    "uc",
+    "open",
+    "view",
+    "edit",
+}
+
+SCHEMELESS_URL_PREFIXES = (
+    "drive.usercontent.google.com/",
+    "drive.google.com/",
+    "docs.google.com/",
+    "mediafire.com/",
+    "www.mediafire.com/",
+    "www.",
+)
+
+
+class NonRetryableDownloadError(ValueError):
+    """Raised when a remote link has a permanent error (404, private file, folder, quota)."""
+
+
+def normalize_download_url(raw_line: str) -> Optional[str]:
+    """Normalize a user-pasted URL line, adding https:// for known schemeless hosts."""
+    cleaned = raw_line.strip().strip("\"'<>")
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if low.startswith(("http://", "https://")):
+        return cleaned
+    if any(low.startswith(prefix) for prefix in SCHEMELESS_URL_PREFIXES):
+        return f"https://{cleaned}"
+    return None
+
+
+def is_google_drive_url(url: str) -> bool:
+    """Return True if the URL points to Google Drive or Google Drive usercontent."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in ("drive.google.com", "drive.usercontent.google.com"):
+        return True
+    if host == "docs.google.com":
+        path = parsed.path.lower()
+        return path.startswith("/uc") or "/file/d/" in path
+    return False
+
+
+def is_google_drive_folder_url(url: str) -> bool:
+    """Return True if the URL points to a Google Drive folder instead of a single file."""
+    if not is_google_drive_url(url):
+        return False
+    return "/folders/" in urlparse(url).path.lower()
+
+
+def extract_google_drive_file_id(url: str) -> Optional[str]:
+    """Extract Google Drive file ID from drive.google.com, docs.google.com, or drive.usercontent.google.com URLs."""
+    if not is_google_drive_url(url) or is_google_drive_folder_url(url):
+        return None
+
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=False))
+    file_id = query.get("id")
+    if file_id and re.match(r"^[a-zA-Z0-9_-]{3,}$", file_id):
+        return file_id
+
+    m_path = re.search(r"/(?:file/d|d)/([a-zA-Z0-9_-]{3,})", parsed.path)
+    if m_path:
+        return m_path.group(1)
+
+    return None
+
+
+def _build_google_drive_download_url(
+    base_url: str,
+    file_id: str,
+    extra_params: Optional[dict[str, str]] = None,
+) -> str:
+    params: dict[str, str] = {"id": file_id, "export": "download", "confirm": "t"}
+    if extra_params:
+        for key, value in extra_params.items():
+            if value:
+                params[key] = value
+    parsed = urlparse(base_url)
+    return urlunparse(
+        (
+            parsed.scheme or "https",
+            parsed.netloc,
+            parsed.path,
+            "",
+            urlencode(params),
+            "",
+        )
+    )
+
+
+def extract_google_drive_html_filename(html_text: str) -> Optional[str]:
+    """Extract the file name shown on Google Drive's virus-scan warning HTML page."""
+    soup = BeautifulSoup(html_text, "html.parser")
+    name_span = soup.find("span", class_="uc-name-size")
+    if name_span:
+        link = name_span.find("a")
+        if link and link.get_text(strip=True):
+            return link.get_text(strip=True)
+    return None
+
+
+def find_google_drive_confirm_url(
+    html_text: str,
+    base_url: str,
+    cookies: Optional[dict[str, str]] = None,
+) -> Optional[str]:
+    """Extract the confirmed direct download URL from a Google Drive HTML interstitial page."""
+    soup = BeautifulSoup(html_text, "html.parser")
+
+    # 1. Modern drive.usercontent.google.com confirmation form (<form id="download-form">)
+    form = soup.find("form", id="download-form")
+    if not form:
+        for cand_form in soup.find_all("form"):
+            action_attr = (cand_form.get("action") or "").lower()
+            if "download" in action_attr or "/uc" in action_attr:
+                form = cand_form
+                break
+
+    if form:
+        action = (form.get("action") or "").strip()
+        target_url = urljoin(base_url, action) if action else base_url
+        parsed_target = urlparse(target_url)
+        params = dict(parse_qsl(parsed_target.query, keep_blank_values=False))
+        for inp in form.find_all("input"):
+            name = (inp.get("name") or "").strip()
+            if not name:
+                continue
+            inp_type = (inp.get("type") or "").lower()
+            if inp_type == "submit":
+                continue
+            value = inp.get("value")
+            if value is not None:
+                params[name] = value
+        if params.get("id"):
+            params.setdefault("export", "download")
+            params.setdefault("confirm", "t")
+            return urlunparse(
+                (
+                    parsed_target.scheme or "https",
+                    parsed_target.netloc,
+                    parsed_target.path,
+                    "",
+                    urlencode(params),
+                    "",
+                )
+            )
+
+    # 2. Classic confirmation anchor (<a id="uc-download-link" href="...">)
+    uc_link = soup.find("a", id="uc-download-link") or soup.select_one('a[href*="confirm="]')
+    if uc_link and uc_link.get("href"):
+        return urljoin(base_url, html_lib.unescape(uc_link["href"].strip()))
+
+    # 3. Embedded JS / JSON downloadUrl
+    m_dl_url = re.search(r'"downloadUrl"\s*:\s*"([^"]+)"', html_text)
+    if m_dl_url:
+        decoded = (
+            m_dl_url.group(1)
+            .replace("\\u003d", "=")
+            .replace("\\u0026", "&")
+            .replace("\\/", "/")
+        )
+        if decoded.startswith("http"):
+            return decoded
+
+    # 4. Raw href="/uc?export=download..." in HTML
+    m_uc = re.search(r'href=["\'](/uc\?export=download[^"\']+)["\']', html_text, re.I)
+    if m_uc:
+        return urljoin(base_url, html_lib.unescape(m_uc.group(1)))
+
+    # 5. Legacy download_warning_* cookie token
+    if cookies:
+        for key, value in cookies.items():
+            if key.startswith("download_warning") and value:
+                parsed = urlparse(base_url)
+                params = dict(parse_qsl(parsed.query, keep_blank_values=False))
+                params["confirm"] = value
+                params.setdefault("export", "download")
+                return urlunparse(
+                    (
+                        parsed.scheme or "https",
+                        parsed.netloc,
+                        parsed.path,
+                        "",
+                        urlencode(params),
+                        "",
+                    )
+                )
+
+    return None
+
+
+def detect_google_drive_error(html_text: str, final_url: str = "") -> Optional[str]:
+    """Detect user-actionable Google Drive HTML error pages (quota, private, deleted)."""
+    host = (urlparse(final_url).hostname or "").lower()
+    if "accounts.google.com" in host:
+        return "Google Drive: el archivo es privado o requiere iniciar sesión en Google."
+
+    low = html_text.lower()
+    if any(
+        phrase in low
+        for phrase in (
+            "too many users have viewed or downloaded",
+            "quota exceeded",
+            "demasiados usuarios han visto o descargado",
+            "no puedes ver ni descargar este archivo en este momento",
+            "sorry, you can't view or download this file at this time",
+            "download quota exceeded",
+        )
+    ):
+        return "Google Drive: cuota de descarga excedida temporalmente para este archivo."
+
+    if any(
+        phrase in low
+        for phrase in (
+            "you need access",
+            "request access",
+            "necesitas acceso",
+            "solicitar acceso",
+        )
+    ):
+        return "Google Drive: acceso denegado (el archivo no es público)."
+
+    if any(
+        phrase in low
+        for phrase in (
+            "sorry, the file you have requested does not exist",
+            "el archivo que has solicitado no existe",
+            "file is in owner's trash",
+            "está en la papelera",
+        )
+    ):
+        return "Google Drive: el archivo no existe o fue eliminado."
+
+    return None
+
+
+def extract_filename_from_content_disposition(cd: str) -> Optional[str]:
+    """Extract filename from a Content-Disposition header (supports RFC 5987 filename*=)."""
+    if not cd:
+        return None
+    m_ext = re.search(r"filename\*\s*=\s*[A-Za-z0-9_-]+'[A-Za-z0-9_-]*'([^;\r\n]+)", cd, flags=re.IGNORECASE)
+    if m_ext:
+        raw = m_ext.group(1).strip().strip("\"'")
+        if raw:
+            return unquote(raw)
+
+    m_quoted = re.search(r'filename\s*=\s*"([^"]+)"', cd, flags=re.IGNORECASE)
+    if m_quoted:
+        raw = m_quoted.group(1).strip()
+        if raw:
+            return unquote(raw)
+
+    m_unquoted = re.search(r"filename\s*=\s*([^;\r\n\"']+)", cd, flags=re.IGNORECASE)
+    if m_unquoted:
+        raw = m_unquoted.group(1).strip()
+        if raw:
+            return unquote(raw)
+
+    return None
+
+
+def suggest_temp_filename(url: str) -> str:
+    """Return a clean placeholder display name for a queued URL before resolution."""
+    if is_google_drive_url(url):
+        file_id = extract_google_drive_file_id(url)
+        if file_id:
+            short_id = file_id if len(file_id) <= 16 else f"{file_id[:16]}..."
+            return f"Google Drive ({short_id})"
+        return "Google Drive (archivo)"
+
+    parts = [p for p in urlparse(url).path.split("/") if p and p not in ("file", "file_premium")]
+    return unquote(parts[-1]) if parts else url[-35:]
 
 
 def extract_mediafire_quickkey(url: str) -> Optional[str]:
@@ -97,7 +385,7 @@ def find_download_links_in_html(html_text: str) -> list[str]:
 
 
 class ResilientDownloader:
-    """Handles link resolution (MediaFire + direct HTTP) and resumable binary downloads."""
+    """Handles link resolution (MediaFire, Google Drive, direct HTTP) and resumable binary downloads."""
 
     def __init__(self, log_fn: LogFn):
         self.log = log_fn
@@ -131,24 +419,181 @@ class ResilientDownloader:
         self.session = self._create_session()
 
     def _extract_filename_and_size(
-        self, resp: requests.Response, original_url: str, item_state: dict[str, Any]
+        self,
+        resp: requests.Response,
+        original_url: str,
+        item_state: dict[str, Any],
+        hint_filename: Optional[str] = None,
+        fallback_name: Optional[str] = None,
     ) -> tuple[str, int]:
-        total_size = int(resp.headers.get("content-length", item_state.get("total_bytes", 0)))
-        filename = None
+        try:
+            total_size = int(resp.headers.get("content-length") or item_state.get("total_bytes", 0) or 0)
+        except (TypeError, ValueError):
+            total_size = int(item_state.get("total_bytes", 0) or 0)
+
         cd = resp.headers.get("content-disposition", "")
-        if "filename=" in cd:
-            match = re.findall(r'filename\*?=["\']?(?:UTF-\d[\'"]*)?([^"\';\r\n]+)', cd, flags=re.IGNORECASE)
-            if match:
-                filename = unquote(match[0].strip())
+        filename = extract_filename_from_content_disposition(cd)
 
         if not filename:
-            filename = unquote(os.path.basename(urlparse(resp.url).path))
-        if not filename or filename in ("file", "file_premium", ""):
-            parts = [p for p in urlparse(original_url).path.split("/") if p and p not in ("file", "file_premium")]
-            filename = unquote(parts[-1]) if parts else "archivo_ps3.pkg"
+            url_base = unquote(os.path.basename(urlparse(resp.url).path)).strip()
+            if url_base and url_base.lower() not in GENERIC_URL_FILENAMES:
+                filename = url_base
 
-        filename = re.sub(r'[<>:"/\\|?*]', "_", filename)
+        if not filename and hint_filename:
+            filename = hint_filename.strip()
+
+        if not filename or filename.lower() in GENERIC_URL_FILENAMES:
+            parts = [
+                p
+                for p in urlparse(original_url).path.split("/")
+                if p and p.lower() not in GENERIC_URL_FILENAMES
+            ]
+            if parts and not is_google_drive_url(original_url):
+                filename = unquote(parts[-1])
+            else:
+                filename = fallback_name or "archivo_ps3.pkg"
+
+        filename = re.sub(r'[<>:"/\\|?*]', "_", filename).strip(" .")
+        if not filename:
+            filename = fallback_name or "archivo_ps3.pkg"
         return filename, total_size
+
+    def _is_binary_download_response(self, resp: requests.Response) -> bool:
+        ctype = resp.headers.get("Content-Type", "").lower()
+        cdisp = resp.headers.get("Content-Disposition", "").lower()
+        return resp.status_code < 400 and ("text/html" not in ctype or "attachment" in cdisp)
+
+    def _extract_google_drive(self, url: str, item_state: dict[str, Any]) -> tuple[str, str, int]:
+        if is_google_drive_folder_url(url):
+            raise NonRetryableDownloadError(
+                "Google Drive: los enlaces de carpetas no son compatibles. Usa el enlace directo de un archivo."
+            )
+
+        file_id = extract_google_drive_file_id(url)
+        if not file_id:
+            raise NonRetryableDownloadError(
+                "Google Drive: no se pudo extraer el ID del archivo desde el enlace proporcionado."
+            )
+
+        parsed_orig = urlparse(url)
+        orig_query = dict(parse_qsl(parsed_orig.query, keep_blank_values=False))
+        preserved_extra: dict[str, str] = {}
+        for key in ("resourcekey", "authuser", "uuid", "at", "confirm"):
+            if orig_query.get(key):
+                preserved_extra[key] = orig_query[key]
+
+        base_extra: dict[str, str] = {}
+        if orig_query.get("resourcekey"):
+            base_extra["resourcekey"] = orig_query["resourcekey"]
+
+        candidates: list[str] = []
+        if preserved_extra:
+            candidates.append(
+                _build_google_drive_download_url(
+                    "https://drive.usercontent.google.com/download", file_id, preserved_extra
+                )
+            )
+        candidates.append(
+            _build_google_drive_download_url(
+                "https://drive.usercontent.google.com/download", file_id, base_extra
+            )
+        )
+        candidates.append(
+            _build_google_drive_download_url("https://drive.google.com/uc", file_id, base_extra)
+        )
+
+        # Deduplicate while preserving order
+        unique_candidates = list(dict.fromkeys(candidates))
+        fallback_name = f"gdrive_{file_id}.pkg"
+        last_error: Optional[str] = None
+
+        for cand_url in unique_candidates:
+            headers_gd = dict(HEADERS_BROWSER)
+            headers_gd["Referer"] = "https://drive.google.com/"
+
+            resp = self.session.get(
+                cand_url, headers=headers_gd, stream=True, allow_redirects=True, timeout=25
+            )
+            resp_url = resp.url
+            status = resp.status_code
+
+            if "accounts.google.com" in (urlparse(resp_url).hostname or "").lower():
+                resp.close()
+                raise NonRetryableDownloadError(
+                    "Google Drive: el archivo es privado o requiere iniciar sesión en Google."
+                )
+
+            if status == 404:
+                resp.close()
+                raise NonRetryableDownloadError(
+                    "Google Drive: archivo no encontrado o eliminado (HTTP 404)."
+                )
+
+            if self._is_binary_download_response(resp):
+                filename, total_size = self._extract_filename_and_size(
+                    resp, url, item_state, fallback_name=fallback_name
+                )
+                resp.close()
+                self.log(f"⚡ [GOOGLE DRIVE] Stream binario directo obtenido: {filename}")
+                return resp_url, filename, total_size
+
+            html_text = resp.text
+            resp_cookies = resp.cookies.get_dict() if hasattr(resp, "cookies") else {}
+            resp.close()
+
+            if status in (401, 403):
+                gd_err = detect_google_drive_error(html_text, resp_url)
+                if gd_err:
+                    raise NonRetryableDownloadError(gd_err)
+                raise NonRetryableDownloadError(
+                    f"Google Drive: acceso denegado o límite alcanzado (HTTP {status})."
+                )
+
+            if status >= 400:
+                last_error = f"Google Drive devolvió HTTP {status}"
+                continue
+
+            hint_name = extract_google_drive_html_filename(html_text)
+            confirm_url = find_google_drive_confirm_url(html_text, resp_url, cookies=resp_cookies)
+            if confirm_url:
+                resp2 = self.session.get(
+                    confirm_url, headers=headers_gd, stream=True, allow_redirects=True, timeout=25
+                )
+                resp2_url = resp2.url
+                status2 = resp2.status_code
+
+                if "accounts.google.com" in (urlparse(resp2_url).hostname or "").lower():
+                    resp2.close()
+                    raise NonRetryableDownloadError(
+                        "Google Drive: el archivo es privado o requiere iniciar sesión en Google."
+                    )
+
+                if self._is_binary_download_response(resp2):
+                    filename, total_size = self._extract_filename_and_size(
+                        resp2,
+                        url,
+                        item_state,
+                        hint_filename=hint_name,
+                        fallback_name=fallback_name,
+                    )
+                    resp2.close()
+                    self.log(f"🔗 [GOOGLE DRIVE] Confirmación de archivo grande superada: {filename}")
+                    return resp2_url, filename, total_size
+
+                html2 = resp2.text
+                resp2.close()
+                gd_err2 = detect_google_drive_error(html2, resp2_url)
+                if gd_err2:
+                    raise NonRetryableDownloadError(gd_err2)
+                last_error = f"Google Drive devolvió HTML tras confirmar (HTTP {status2})"
+                continue
+
+            gd_err = detect_google_drive_error(html_text, resp_url)
+            if gd_err:
+                raise NonRetryableDownloadError(gd_err)
+            last_error = "Google Drive devolvió HTML sin formulario de confirmación"
+
+        raise ValueError(last_error or "No se pudo resolver el enlace de Google Drive.")
 
     def _probe_direct_url(
         self, direct_url: str, original_url: str, item_state: dict[str, Any]
@@ -181,13 +626,17 @@ class ResilientDownloader:
         return final_url, filename, total_size
 
     def attempt_auto_extract(self, url: str, item_state: dict[str, Any]) -> tuple[str, str, int]:
-        resp = self.session.get(url, stream=True, allow_redirects=True, timeout=20)
+        normalized = normalize_download_url(url) or url
+        if is_google_drive_url(normalized):
+            return self._extract_google_drive(normalized, item_state)
+
+        resp = self.session.get(normalized, stream=True, allow_redirects=True, timeout=20)
         ctype = resp.headers.get("Content-Type", "").lower()
         cdisp = resp.headers.get("Content-Disposition", "")
 
-        if "text/html" not in ctype or "attachment" in cdisp.lower():
+        if resp.status_code < 400 and ("text/html" not in ctype or "attachment" in cdisp.lower()):
             direct_url = resp.url
-            filename, total_size = self._extract_filename_and_size(resp, url, item_state)
+            filename, total_size = self._extract_filename_and_size(resp, normalized, item_state)
             resp.close()
             self.log(f"⚡ [AUTO-DIRECT] Stream binario directo obtenido: {filename}")
             return direct_url, filename, total_size
@@ -197,13 +646,13 @@ class ResilientDownloader:
 
         for cand in find_download_links_in_html(html_text):
             try:
-                final_url, filename, total_size = self._probe_direct_url(cand, url, item_state)
+                final_url, filename, total_size = self._probe_direct_url(cand, normalized, item_state)
                 self.log(f"🔗 [AUTO-EXTRACTOR] Enlace directo extraído sin navegador: {filename}")
                 return final_url, filename, total_size
             except Exception:
                 continue
 
-        qk = extract_mediafire_quickkey(url)
+        qk = extract_mediafire_quickkey(normalized)
         if qk:
             for link_type in ("direct_download", "normal_download"):
                 try:
@@ -216,10 +665,10 @@ class ResilientDownloader:
                         links_list = r_api.json().get("response", {}).get("links", [])
                         for l_obj in links_list:
                             cand_api = l_obj.get("direct_download") or l_obj.get("normal_download")
-                            if cand_api and cand_api != url:
+                            if cand_api and cand_api != normalized:
                                 try:
                                     final_url, filename, total_size = self._probe_direct_url(
-                                        cand_api, url, item_state
+                                        cand_api, normalized, item_state
                                     )
                                     self.log(f"⚡ [MF-API] Enlace resuelto vía API interna: {filename}")
                                     return final_url, filename, total_size
@@ -232,22 +681,22 @@ class ResilientDownloader:
                 f"https://www.mediafire.com/file/{qk}",
                 f"https://www.mediafire.com/?{qk}",
             ):
-                if variant_url == url:
+                if variant_url == normalized:
                     continue
                 try:
                     r_var = self.session.get(variant_url, stream=True, allow_redirects=True, timeout=18)
                     ct_v = r_var.headers.get("Content-Type", "").lower()
                     cd_v = r_var.headers.get("Content-Disposition", "").lower()
-                    if "text/html" not in ct_v or "attachment" in cd_v:
+                    if r_var.status_code < 400 and ("text/html" not in ct_v or "attachment" in cd_v):
                         direct_url = r_var.url
-                        filename, total_size = self._extract_filename_and_size(r_var, url, item_state)
+                        filename, total_size = self._extract_filename_and_size(r_var, normalized, item_state)
                         r_var.close()
                         return direct_url, filename, total_size
                     html_v = r_var.text
                     r_var.close()
                     for cand_v in find_download_links_in_html(html_v):
                         try:
-                            return self._probe_direct_url(cand_v, url, item_state)
+                            return self._probe_direct_url(cand_v, normalized, item_state)
                         except Exception:
                             continue
                 except Exception:
@@ -276,6 +725,8 @@ class ResilientDownloader:
                     )
                     return direct_url, filename, total_size, True
                 return direct_url, filename, total_size, False
+            except NonRetryableDownloadError:
+                raise
             except Exception as exc:
                 if not infinite_retry and attempt >= 4:
                     raise exc
@@ -325,12 +776,14 @@ class ResilientDownloader:
                     consecutive_failures = 0
                     if on_stage_change:
                         on_stage_change("descargando")
+                except NonRetryableDownloadError:
+                    raise
                 except Exception as exc:
                     self.log(f"⚠️ [ANTI-CORTE] Esperando red para refrescar token: {exc}")
                     time.sleep(3)
 
             headers = dict(HEADERS_BROWSER)
-            headers["Referer"] = original_url
+            headers["Referer"] = "https://drive.google.com/" if is_google_drive_url(original_url) else original_url
             if local_size > 0:
                 headers["Range"] = f"bytes={local_size}-"
 

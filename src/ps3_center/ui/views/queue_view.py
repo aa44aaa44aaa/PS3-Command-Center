@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Optional
 import customtkinter as ctk
 
 from ps3_center.config import ACTIVE_STAGES, DEFAULT_REMOTE_PATH, STAGE_STYLES
+from ps3_center.core.downloader import normalize_download_url
 from ps3_center.ui.theme import THEME, font_mono, font_ui
 
 if TYPE_CHECKING:
@@ -40,7 +41,7 @@ class QueueView(ctk.CTkFrame):
 
         ctk.CTkLabel(
             comp_hdr,
-            text="Añadir Enlaces MediaFire / Directos o Archivos Locales (.PKG / .ISO)",
+            text="Añadir Enlaces MediaFire / Google Drive / Directos o Archivos Locales (.PKG / .ISO)",
             font=font_ui(13, "bold"),
             text_color=THEME["text_primary"],
         ).pack(side="left")
@@ -301,7 +302,7 @@ class QueueView(ctk.CTkFrame):
 
         self.empty_label = ctk.CTkLabel(
             self.queue_scroll,
-            text="La cola está vacía. Pega enlaces MediaFire/HTTP arriba o añade archivos .PKG/.ISO desde tu PC.",
+            text="La cola está vacía. Pega enlaces MediaFire / Google Drive / HTTP arriba o añade archivos .PKG/.ISO desde tu PC.",
             font=font_ui(12),
             text_color=THEME["text_muted"],
         )
@@ -321,9 +322,9 @@ class QueueView(ctk.CTkFrame):
         raw = self.urls_box.get("1.0", "end").strip()
         if not raw:
             return
-        urls = [line.strip() for line in raw.splitlines() if line.strip().startswith("http")]
+        urls = [u for line in raw.splitlines() if (u := normalize_download_url(line))]
         if not urls:
-            self.app.log("⚠️ No se detectaron URLs http/https válidas en el cuadro de entrada.")
+            self.app.log("⚠️ No se detectaron URLs válidas (MediaFire, Google Drive o HTTP/HTTPS) en el cuadro de entrada.")
             return
         added_new = self.app.queue_engine.add_urls(urls)
         for u in added_new:
@@ -357,7 +358,7 @@ class QueueView(ctk.CTkFrame):
         if not self.app.queue_engine.queue_order:
             self.empty_label = ctk.CTkLabel(
                 self.queue_scroll,
-                text="La cola está vacía. Pega enlaces MediaFire/HTTP arriba o añade archivos .PKG/.ISO desde tu PC.",
+                text="La cola está vacía. Pega enlaces MediaFire / Google Drive / HTTP arriba o añade archivos .PKG/.ISO desde tu PC.",
                 font=font_ui(12),
                 text_color=THEME["text_muted"],
             )

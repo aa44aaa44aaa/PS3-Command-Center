@@ -552,7 +552,7 @@ class PS3CommandCenterApp(ctk.CTk):
             text="✅ GitHub: v1.47.46  |  PS3: 1.47.46 (Actualizado)",
             text_color=THEME["accent_green"],
         )
-        self.log("🚀 PS3 Command Center PRO v5.0.0 iniciado en modo demostración.")
+        self.log(f"🚀 PS3 Command Center PRO v{APP_VERSION} iniciado en modo demostración.")
         self.log("✅ Consola PS3 detectada en 192.168.0.6 • Firmware 4.91.2 Evilnat PEX • webMAN MOD 1.47.46.")
         self.log("⬆ [FTP-TCP_NODELAY] Transfiriendo The_Last_of_Us_BCUS98174_Part1.pkg a 18.55 MB/s...")
 

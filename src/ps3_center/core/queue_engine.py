@@ -6,10 +6,13 @@ import os
 import threading
 import time
 from typing import Any, Callable, Optional
-from urllib.parse import unquote, urlparse
 
 from ps3_center.config import ACTIVE_STAGES
-from ps3_center.core.downloader import ResilientDownloader
+from ps3_center.core.downloader import (
+    ResilientDownloader,
+    normalize_download_url,
+    suggest_temp_filename,
+)
 from ps3_center.core.ftp_client import PS3FTPService
 from ps3_center.core.webman_client import WebMANClient
 
@@ -56,11 +59,13 @@ class QueueEngine:
     def add_urls(self, urls: list[str]) -> list[str]:
         added_new: list[str] = []
         with self.lock:
-            for url in urls:
+            for raw_url in urls:
+                url = normalize_download_url(raw_url) or raw_url.strip()
+                if not url:
+                    continue
                 if url not in self.queue_order:
                     self.queue_order.append(url)
-                    parts = [p for p in urlparse(url).path.split("/") if p and p not in ("file", "file_premium")]
-                    temp_name = unquote(parts[-1]) if parts else url[-35:]
+                    temp_name = suggest_temp_filename(url)
                     self.items_data[url] = {
                         "filename": temp_name,
                         "stage": "pendiente",

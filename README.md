@@ -23,7 +23,7 @@
 ## ✨ Funcionalidades Principales
 
 ### 📥 1. Cola Interactiva, Extractor Zero-Browser & Pipeline FTP
-- **Resolución automática de enlaces** MediaFire (HTML, `data-scrambled-url`, API interna y soporte `cloudscraper`) y descargas HTTP directas sin abrir navegador.
+- **Resolución automática de enlaces** MediaFire (HTML, `data-scrambled-url`, API interna y soporte `cloudscraper`), **Google Drive** (`drive.usercontent.google.com/download?id=...`, `drive.google.com/file/d/...`, `open?id=...`, `uc?id=...` con bypass automático de confirmación para archivos grandes) y descargas HTTP directas sin abrir navegador.
 - **Descarga anti-cortes con Auto-Resume**: detecta expiración de tokens o micro-cortes de red, renueva la sesión automáticamente y retoma en el byte exacto vía HTTP `Range`.
 - **Archivos locales desde PC**: encola archivos `.PKG` o `.ISO` locales para enviarlos directamente a `/dev_hdd0/packages` o `/dev_hdd0/PS3ISO`.
 - **Cola interactiva Drag & Drop**: arrastra ítems desde `⠿` o usa `⏫ / ▲ / ▼` para reordenar prioridades en tiempo real, saltar ítems en curso o pausar con persistencia automática en JSON.
