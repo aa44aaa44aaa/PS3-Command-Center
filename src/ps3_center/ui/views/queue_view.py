@@ -79,6 +79,7 @@ class QueueView(ctk.CTkFrame):
             text_color=THEME["accent_green"],
             checkbox_height=18,
             checkbox_width=18,
+            command=lambda: self.app.sync_live_config("infinite_retry"),
         )
         self.infinite_retry_chk.select()
         self.infinite_retry_chk.pack(side="right", padx=10)
@@ -173,6 +174,7 @@ class QueueView(ctk.CTkFrame):
             font=font_ui(12, "bold"),
             checkbox_height=18,
             checkbox_width=18,
+            command=lambda: self.app.sync_live_config("auto_ftp"),
         )
         self.ftp_check.select()
         self.ftp_check.pack(side="left")
@@ -207,6 +209,8 @@ class QueueView(ctk.CTkFrame):
         )
         self.path_entry.insert(0, DEFAULT_REMOTE_PATH)
         self.path_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.path_entry.bind("<KeyRelease>", lambda _e: self.app.sync_live_config())
+        self.path_entry.bind("<FocusOut>", lambda _e: self.app.sync_live_config())
 
         for preset_label, preset_path in (("PKG", "/dev_hdd0/packages"), ("PS3ISO", "/dev_hdd0/PS3ISO")):
             ctk.CTkButton(
@@ -231,18 +235,29 @@ class QueueView(ctk.CTkFrame):
             text_color=THEME["accent_green"],
             checkbox_height=18,
             checkbox_width=18,
+            command=lambda: self.app.sync_live_config("auto_install"),
         )
         self.auto_install_check.select()
         self.auto_install_check.pack(side="left", padx=(0, 14))
 
         self.notify_ps3_check = ctk.CTkCheckBox(
-            opts_row, text="🔔 Popup TV", font=font_ui(11), checkbox_height=18, checkbox_width=18
+            opts_row,
+            text="🔔 Popup TV",
+            font=font_ui(11),
+            checkbox_height=18,
+            checkbox_width=18,
+            command=lambda: self.app.sync_live_config("notify_ps3"),
         )
         self.notify_ps3_check.select()
         self.notify_ps3_check.pack(side="left", padx=(0, 14))
 
         self.pasv_check = ctk.CTkCheckBox(
-            opts_row, text="PASV", font=font_ui(11), checkbox_height=18, checkbox_width=18
+            opts_row,
+            text="PASV",
+            font=font_ui(11),
+            checkbox_height=18,
+            checkbox_width=18,
+            command=lambda: self.app.sync_live_config("passive_ftp"),
         )
         self.pasv_check.select()
         self.pasv_check.pack(side="left", padx=(0, 14))
@@ -254,11 +269,17 @@ class QueueView(ctk.CTkFrame):
             text_color=THEME["accent_amber"],
             checkbox_height=18,
             checkbox_width=18,
+            command=lambda: self.app.sync_live_config("debug_ftp"),
         )
         self.debug_ftp_check.pack(side="left", padx=(0, 14))
 
         self.delete_after_ftp = ctk.CTkCheckBox(
-            opts_row, text="Borrar PKG temporal PC al subir", font=font_ui(11), checkbox_height=18, checkbox_width=18
+            opts_row,
+            text="Borrar PKG temporal PC al subir",
+            font=font_ui(11),
+            checkbox_height=18,
+            checkbox_width=18,
+            command=lambda: self.app.sync_live_config("delete_after_ftp"),
         )
         self.delete_after_ftp.pack(side="left")
 
@@ -311,6 +332,7 @@ class QueueView(ctk.CTkFrame):
     def _set_remote_path(self, path: str) -> None:
         self.path_entry.delete(0, "end")
         self.path_entry.insert(0, path)
+        self.app.sync_live_config()
         self.app.persist_state()
 
     def set_running_state(self, running: bool) -> None:

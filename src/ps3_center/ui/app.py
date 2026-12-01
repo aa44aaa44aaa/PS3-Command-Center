@@ -87,6 +87,8 @@ class PS3CommandCenterApp(ctk.CTk):
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
         self.views: dict[str, ctk.CTkFrame] = {}
         self.active_view_key = "queue"
+        self._config_lock = threading.Lock()
+        self._live_config: dict[str, Any] = {}
 
         # Core Services
         self.state_store = StateStore()
@@ -111,6 +113,7 @@ class PS3CommandCenterApp(ctk.CTk):
         )
 
         self._build_shell()
+        self.sync_live_config()
         self._bind_keyboard_pad()
 
         if self.demo_mode:
@@ -212,6 +215,8 @@ class PS3CommandCenterApp(ctk.CTk):
         )
         self.ip_entry.insert(0, DEFAULT_PS3_IP)
         self.ip_entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        self.ip_entry.bind("<KeyRelease>", lambda _e: self.sync_live_config())
+        self.ip_entry.bind("<FocusOut>", lambda _e: self.sync_live_config())
 
         self.find_ip_btn = ctk.CTkButton(
             ip_row,
@@ -461,11 +466,15 @@ class PS3CommandCenterApp(ctk.CTk):
     # PUBLIC CONTROLLERS & HELPERS
     # =========================================================================
     def get_ip(self) -> str:
-        return self.ip_entry.get().strip()
+        if threading.current_thread() is threading.main_thread() and hasattr(self, "ip_entry"):
+            return self.ip_entry.get().strip()
+        with self._config_lock:
+            return str(self._live_config.get("ip", DEFAULT_PS3_IP))
 
-    def get_pipeline_config(self) -> dict[str, Any]:
-        return {
-            "ip": self.get_ip(),
+    def sync_live_config(self, changed_option: Optional[str] = None) -> dict[str, Any]:
+        """Snapshot all pipeline UI controls on the main thread for thread-safe live reads."""
+        snapshot = {
+            "ip": self.ip_entry.get().strip(),
             "remote_path": self.queue_view.path_entry.get().strip() or "/dev_hdd0/packages",
             "auto_ftp": self.queue_view.ftp_check.get() == 1,
             "auto_install": self.queue_view.auto_install_check.get() == 1,
@@ -475,6 +484,29 @@ class PS3CommandCenterApp(ctk.CTk):
             "delete_after_ftp": self.queue_view.delete_after_ftp.get() == 1,
             "infinite_retry": self.queue_view.infinite_retry_chk.get() == 1,
         }
+        with self._config_lock:
+            self._live_config = snapshot
+
+        if changed_option and self.queue_engine.is_running:
+            labels = {
+                "auto_ftp": "Subida automática FTP",
+                "auto_install": "Auto-Instalar PKG",
+                "notify_ps3": "Popup TV",
+                "passive_ftp": "Modo FTP PASV",
+                "debug_ftp": "Debug FTP",
+                "delete_after_ftp": "Borrar PKG temporal PC al subir",
+                "infinite_retry": "Reconexión Sin Cortes",
+            }
+            if changed_option in labels and changed_option in snapshot:
+                state_txt = "activado" if snapshot[changed_option] else "desactivado"
+                self.log(f"⚙️ [EN VIVO] {labels[changed_option]} {state_txt}.")
+        return dict(snapshot)
+
+    def get_pipeline_config(self) -> dict[str, Any]:
+        with self._config_lock:
+            if self._live_config:
+                return dict(self._live_config)
+        return self.sync_live_config()
 
     def log(self, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
@@ -490,11 +522,12 @@ class PS3CommandCenterApp(ctk.CTk):
     def persist_state(self) -> None:
         if self.demo_mode:
             return
+        live_cfg = self.get_pipeline_config()
         with self.queue_engine.lock:
             payload = {
                 "config": {
-                    "ip": self.get_ip(),
-                    "path": self.queue_view.path_entry.get().strip(),
+                    "ip": live_cfg.get("ip", DEFAULT_PS3_IP),
+                    "path": live_cfg.get("remote_path", "/dev_hdd0/packages"),
                 },
                 "queue_order": list(self.queue_engine.queue_order),
                 "items": dict(self.queue_engine.items_data),
@@ -515,6 +548,7 @@ class PS3CommandCenterApp(ctk.CTk):
         if cfg.get("path"):
             self.queue_view.path_entry.delete(0, "end")
             self.queue_view.path_entry.insert(0, cfg["path"])
+        self.sync_live_config()
 
         self.queue_engine.queue_order = list(data.get("queue_order", []))
         self.queue_engine.items_data = dict(data.get("items", {}))
@@ -562,6 +596,7 @@ class PS3CommandCenterApp(ctk.CTk):
     def start_queue(self) -> None:
         if self.queue_view.urls_box.get("1.0", "end").strip():
             self.queue_view.add_links_from_input()
+        self.sync_live_config()
         self.queue_engine.start()
 
     def stop_queue(self) -> None:
@@ -602,6 +637,7 @@ class PS3CommandCenterApp(ctk.CTk):
                 if found:
                     self.ip_entry.delete(0, "end")
                     self.ip_entry.insert(0, found)
+                    self.sync_live_config()
                     self.persist_state()
                     self.log(f"✅ Consola PS3 con webMAN MOD detectada automáticamente en {found}!")
                     threading.Thread(
@@ -669,10 +705,11 @@ class PS3CommandCenterApp(ctk.CTk):
                 data.games_count is None or force_ftp or (now - self.last_deep_scan_ts > 90)
             ) and not self.queue_engine.is_running:
                 self.last_deep_scan_ts = now
+                live_cfg = self.get_pipeline_config()
                 g_cnt, p_cnt, p_gb = self.ftp_service.quick_count_games_and_pkgs(
                     ip_ps3,
-                    self.queue_view.path_entry.get().strip(),
-                    passive=self.queue_view.pasv_check.get() == 1,
+                    live_cfg.get("remote_path", "/dev_hdd0/packages"),
+                    passive=live_cfg.get("passive_ftp", True),
                 )
                 if g_cnt is not None:
                     self.telemetry.games_count = g_cnt

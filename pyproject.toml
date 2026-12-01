@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ps3-command-center"
-version = "5.1.0"
+version = "5.1.1"
 description = "Desktop command center for PlayStation 3 (CFW/HEN + webMAN MOD): MediaFire/Google Drive/HTTP downloads, resumable FTP, PARAM.SFO library, Virtual DualShock 3, thermal telemetry & fan control."
 readme = "README.md"
 license = { text = "MIT" }

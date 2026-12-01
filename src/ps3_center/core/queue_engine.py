@@ -229,6 +229,7 @@ class QueueEngine:
 
                     self.update_item(url, stage="descargado", downloaded_bytes=total_size)
 
+                    cfg = self.get_config()
                     if cfg.get("auto_ftp", True):
                         ip_ps3 = cfg.get("ip", "")
                         remote_dir = cfg.get("remote_path", "/dev_hdd0/packages")
@@ -275,6 +276,7 @@ class QueueEngine:
                         if not ok_ftp or self.cancel_requested:
                             break
 
+                        cfg = self.get_config()
                         if cfg.get("auto_install", True) and self.current_filename.lower().endswith(".pkg"):
                             self.update_item(url, stage="instalando")
                             self.on_metrics(
@@ -292,7 +294,12 @@ class QueueEngine:
                                 notify_tv=cfg.get("notify_ps3", True),
                                 should_stop=self._should_abort_item,
                             )
+                        elif self.current_filename.lower().endswith(".pkg"):
+                            self.log(
+                                f"ℹ️ [AUTO-INSTALL] Desactivado: se omite la instalación automática de '{self.current_filename}'."
+                            )
 
+                        cfg = self.get_config()
                         if cfg.get("delete_after_ftp", False) and not info.get("is_local_file"):
                             try:
                                 os.remove(local_file)

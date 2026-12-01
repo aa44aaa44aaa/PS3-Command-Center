@@ -7,7 +7,7 @@ import sys
 
 APP_TITLE = "PS3 Command Center PRO"
 APP_SUBTITLE = "webMAN MOD Edition"
-APP_VERSION = "5.1.0"
+APP_VERSION = "5.1.1"
 
 
 def get_base_dir() -> str:

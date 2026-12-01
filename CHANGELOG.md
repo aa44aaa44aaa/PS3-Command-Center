@@ -2,6 +2,13 @@
 
 Todos los cambios notables de **PS3 Command Center PRO** se documentan en este archivo.
 
+## [5.1.1] - 2026-12-01
+
+### Correcciones
+- **Opciones de cola en tiempo real**: `QueueEngine` ahora relee la configuración en vivo antes de cada etapa (FTP, Auto-Instalar PKG y borrado temporal), de modo que activar o desactivar checkboxes durante una descarga o subida FTP en curso surte efecto inmediato sobre el ítem actual.
+- **Sincronización thread-safe de controles UI**: los checkboxes y campos (`IP`, carpeta remota) actualizan una copia protegida con `Lock` desde el hilo principal, eliminando lecturas directas de Tkinter desde hilos en segundo plano y mostrando confirmación en vivo en la consola.
+- Añadidas pruebas unitarias en `tests/test_queue_engine.py` para cambios de configuración durante ejecución activa (21 pruebas en total).
+
 ## [5.1.0] - 2026-11-30
 
 ### Soporte Integrado para Google Drive
